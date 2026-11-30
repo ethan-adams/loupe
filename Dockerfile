@@ -1,6 +1,6 @@
 # Build the loupe binary, then ship it on a tiny base. CGO is off so the binary
 # is static and the runtime image needs nothing but the binary.
-FROM golang:1.26.11-alpine3.24 AS build
+FROM golang:1.27.4-alpine3.24 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
