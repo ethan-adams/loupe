@@ -24,6 +24,7 @@ import (
 	"github.com/ethan-adams/loupe/internal/consensus"
 	"github.com/ethan-adams/loupe/internal/demo"
 	"github.com/ethan-adams/loupe/internal/evals"
+	"github.com/ethan-adams/loupe/internal/pyexec"
 	"github.com/ethan-adams/loupe/internal/render"
 	"github.com/ethan-adams/loupe/internal/run"
 	"github.com/ethan-adams/loupe/internal/server"
@@ -294,7 +295,7 @@ func runCodeConsensus(args []string) int {
 	defer stop()
 
 	problem := evals.QueryProblem
-	fmt.Fprintf(os.Stderr, "Problem: %s\nGenerating %d solutions, then running each against the tests...\n\n", problem.Title, *n)
+	fmt.Fprintf(os.Stderr, "Problem: %s\nGenerating %d solutions, then running each against the tests...\nIsolation: %s\n\n", problem.Title, *n, pyexec.Isolation())
 
 	res, err := consensus.RunCode(ctx, problem, *n)
 	if err != nil {
@@ -335,7 +336,7 @@ func runEval(args []string) int {
 	if model == "" {
 		model = "qwen3:8b"
 	}
-	fmt.Fprintf(os.Stderr, "Eval suite: %d problems x %d solutions each, model %s.\nRunning (this executes generated code against tests)...\n\n", len(suite), *n, model)
+	fmt.Fprintf(os.Stderr, "Eval suite: %d problems x %d solutions each, model %s.\nRunning (this executes generated code against tests)...\nIsolation: %s\n\n", len(suite), *n, model, pyexec.Isolation())
 
 	card, err := evals.Run(ctx, suite, *n, model)
 	if err != nil {

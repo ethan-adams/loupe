@@ -3,11 +3,11 @@ package tools
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
+
+	"github.com/ethan-adams/loupe/internal/pyexec"
 )
 
 // DiskRepo is a working directory of real files. Its tools read and write real
@@ -109,16 +109,14 @@ func NewDiskRunTests(r *DiskRepo) Tool   { return &diskTests{r} }
 func (t *diskTests) Name() string        { return "run_tests" }
 func (t *diskTests) Description() string { return "Run the test suite. Input is ignored." }
 func (t *diskTests) Run(ctx context.Context, _ string) (string, error) {
-	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	// -B, not -I: the test imports the local calc module, so the run directory
-	// must stay on Python's path (which -I drops). -B stops Python writing a
-	// .pyc, which otherwise gets reused staler than the fix when the edit keeps
-	// the file the same size within the same second.
-	cmd := exec.CommandContext(cctx, "python3", "-B", "test_calc.py")
-	cmd.Dir = t.repo.dir
-	out, err := cmd.CombinedOutput()
-	text := strings.TrimSpace(string(out))
+	// The model may have written the code under test, so it runs through
+	// pyexec: no inherited environment, hard resource limits, a timeout, and
+	// network isolation where the platform allows it. pyexec passes -B, so no
+	// stale .pyc is reused when an edit keeps the file the same size within the
+	// same second, and keeps the repo dir importable for `from calc import add`.
+	res := pyexec.RunFile(ctx, t.repo.dir, "test_calc.py", pyexec.Limits{})
+	text := strings.TrimSpace(res.Output)
+	err := res.Err
 	if err == nil {
 		if text == "" {
 			text = "PASS"

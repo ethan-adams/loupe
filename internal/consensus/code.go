@@ -5,14 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
-	"os/exec"
 	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/ethan-adams/loupe/internal/model"
+	"github.com/ethan-adams/loupe/internal/pyexec"
 )
 
 // CodeProblem is a coding task with a deterministic test harness. The model is
@@ -102,25 +101,14 @@ func RunCode(ctx context.Context, p CodeProblem, n int) (*CodeResult, error) {
 	return res, nil
 }
 
-// runCandidate writes the candidate plus the harness to a temp file, runs it in
-// an isolated Python interpreter with a timeout, and reads the RESULT line. A
-// candidate that will not even run counts as zero passes, which is a real
-// failure mode worth showing.
+// runCandidate runs the candidate plus the harness through pyexec (its own temp
+// dir, no inherited environment, hard resource limits, a timeout, and network
+// isolation where the platform allows it) and reads the RESULT line. The
+// candidate is untrusted model output. A candidate that will not even run
+// counts as zero passes, which is a real failure mode worth showing.
 func runCandidate(ctx context.Context, code, harness string) (passed, total int, note string) {
-	src := code + "\n\n" + harness
-	f, err := os.CreateTemp("", "loupe-cand-*.py")
-	if err != nil {
-		return 0, 0, err.Error()
-	}
-	defer os.Remove(f.Name())
-	if _, err := f.WriteString(src); err != nil {
-		return 0, 0, err.Error()
-	}
-	f.Close()
-
-	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	out, _ := exec.CommandContext(cctx, "python3", "-I", f.Name()).CombinedOutput()
+	res := pyexec.RunSource(ctx, code+"\n\n"+harness, pyexec.Limits{})
+	out := []byte(res.Output)
 
 	if mt := resultLine.FindSubmatch(out); mt != nil {
 		fmt.Sscan(string(mt[1]), &passed)
