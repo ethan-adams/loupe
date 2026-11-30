@@ -31,11 +31,13 @@ writes the fix, and confirms the tests pass.
 
 ```
 make db-up         # Postgres on localhost:5433
-make serve         # control room, GraphQL, and live stream on :8080, with 2 embedded workers
+make serve         # control room, GraphQL, and live stream on 127.0.0.1:8080, with 2 embedded workers
 ```
 
-Open `http://localhost:8080`, click **New run**, and watch the steps stream in.
+Open `http://127.0.0.1:8080`, click **New run**, and watch the steps stream in.
 Each step is a card; errors are red; click a card for its full input and output.
+The server has no authentication, so it listens on localhost only unless you pass
+`--addr` (see [Security](#security)).
 
 - **GraphQL** at `/graphql` (playground at `/graphql/playground`): typed reads
   of runs and steps. It is an Apollo Federation subgraph, so `Run` can be
@@ -45,7 +47,8 @@ Each step is a card; errors are red; click a card for its full input and output.
 
 You can also run the queue from the command line. Start more than one worker
 and they share the queue; kill one mid-run and another reclaims its run once the
-30 second lease expires.
+30 second lease expires. Each claim carries a fencing token, so a worker that
+stalls past its lease and wakes up later cannot write over the new owner's work.
 
 ```
 make submit        # enqueue a run, prints its id
@@ -66,6 +69,9 @@ make demo-ollama     # the fix-a-failing-test demo, driven by a real model
 make code-consensus  # best of N: generate N solutions (N=5 by default), run each against hidden tests
 make eval            # score the model across a suite of coding problems, flag regressions
 ```
+
+These commands run Python the model wrote. See [Security](#security) for what
+contains it and what does not.
 
 **Best of N.** The model writes N solutions to a small coding problem, and every
 one is executed against a hidden test suite in a separate `python3` process. On
@@ -97,7 +103,8 @@ task whose best pass rate dropped since the previous run. A run on `qwen3:8b`
   fed back to the model as an observation, not treated as a failed run.
 - **Store** (`internal/store`): Postgres is both the queue and the step log.
   Workers claim runs with `SELECT ... FOR UPDATE SKIP LOCKED` and hold a lease
-  that every committed step renews.
+  that every committed step renews. Every claim bumps a fence, and writes with
+  an old fence are rejected.
 - **Resume**: a reclaimed run rebuilds the model's history from its stored steps
   and continues after the last one, so tools that already ran are not re-run.
 - **Transport**: GraphQL for typed, low-rate reads; SSE for the high-rate step
@@ -118,18 +125,49 @@ and cut p95 run latency from 7.8s to 1.2s. At 8 replicas throughput did not rise
 further: the single Postgres instance is the next limit. Setup, full numbers,
 and that bottleneck are in [`loadtest/RESULTS.md`](loadtest/RESULTS.md).
 
+## Security
+
+Loupe is a local development tool, built for one developer on their own machine.
+
+- **No authentication.** Anyone who can reach `loupe serve` can read every run
+  and start new ones, so it binds to `127.0.0.1` by default. Do not expose it
+  beyond localhost without authentication in front of it (a reverse proxy with
+  auth, or a private network). It does cap request and task size, GraphQL query
+  complexity, open streams, and connection time, and it sends no CORS headers.
+  Those limits keep one client from exhausting the process; they are not access
+  control.
+- **Model-written code runs on your machine.** `code-consensus`, `eval`, and
+  `fix-demo --model ollama` execute Python the model wrote. Each run goes
+  through `internal/pyexec`: its own directory, no inherited environment
+  variables, hard limits on CPU time, file size, open files, and new processes
+  (and memory on Linux), a timeout, and capped output. Network access and writes
+  outside the run's directory are blocked with `sandbox-exec` on macOS, and the
+  network with an unprivileged namespace on Linux where the kernel allows it.
+  The commands print which of these applied. **This is not a sandbox:** the code
+  runs as your user and can read your files. The server's own runs use an
+  in-memory toy repo and do not execute model-written code.
+
+To report a vulnerability, see [`SECURITY.md`](SECURITY.md).
+
 ## Tests
 
 ```
-make test    # go test ./...
-make vet     # go vet ./...
+make test      # go test ./...  (the Postgres store tests skip without a database)
+make db-up
+make test-db   # every test with the race detector, including the Postgres store tests
 ```
 
 The tests cover the agent loop (including recovery from a bad tool call and the
-step budget), resume after a simulated worker crash, the trace stream's live
-delivery and replay, the toy and on-disk tools, answer normalization and voting,
-and eval scoring and regression detection. CI runs gofmt, vet, build, the tests
-with the race detector, the offline demo, and `govulncheck` on every push.
+step budget), resume after a simulated worker crash, a store conformance suite
+run against both the in-memory store and real Postgres (exclusive claims, lease
+renewal, reclaim after expiry, stale workers fenced off, concurrent claimers),
+each containment limit in `pyexec`, the HTTP limits, the trace hub's eviction,
+the on-disk tools, answer normalization and voting, and eval scoring.
+
+CI runs gofmt, vet, build, the tests with the race detector against a Postgres
+service, the offline demo, `govulncheck`, and a gitleaks scan of the full
+history. CodeQL scans the Go code and the workflows, and Dependabot proposes
+updates to Go modules, Actions, and the Docker base images weekly.
 
 ## Layout
 
@@ -145,6 +183,7 @@ internal/worker   claims runs from the store, resumes crashed ones
 internal/gql      the GraphQL federation subgraph (gqlgen) over runs and steps
 internal/server   HTTP: the control room UI, GraphQL, playground, SSE stream
 internal/consensus  best of N: sampling, voting, and running code against tests
+internal/pyexec   runs model-written Python with limits and isolation
 internal/evals    the eval suite, scorecards, and regression check
 internal/demo     wires the pieces into the runnable scenarios
 deploy/           kind cluster config and Kubernetes manifests

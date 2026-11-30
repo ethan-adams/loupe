@@ -72,6 +72,11 @@ and continues after the last committed step, so **committed side effects are nev
 redone**. This is why the resume test can assert the fix is written exactly once
 across a crash.
 
+Each claim also bumps the run's **fence** (a claim generation). Appending a step
+and completing the run both require the current fence, so a worker that stalled
+past its lease and then wakes up is rejected instead of writing over the worker
+that reclaimed the run.
+
 The guarantee covers committed steps only. If a worker dies after a tool runs
 but before its result is committed, the resumed run asks the model again and the
 tool can run a second time. Tool effects are at least once, so tools should be

@@ -26,6 +26,11 @@ no separate heartbeat goroutine: making progress *is* the heartbeat. If a worker
 dies, it stops committing steps, the lease expires, and another worker reclaims the
 run. Simple, and it ties liveness to real progress instead of a side channel.
 
+A lease alone does not stop a worker that was paused (not dead) from waking up
+and writing after its run was reclaimed. So every claim also bumps a fence
+number, and step appends and completion only succeed with the current one. The
+cost is one extra column and a condition on two statements.
+
 ## 4. Resume by replaying observations, not by snapshotting
 
 On resume, the loop rebuilds the model's observation history from the stored steps
