@@ -14,6 +14,22 @@ env:
 jobs:
   test:
     runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: loupe
+          POSTGRES_PASSWORD: loupe
+          POSTGRES_DB: loupe
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U loupe"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      LOUPE_TEST_DATABASE_URL: postgres://loupe:loupe@localhost:5432/loupe?sslmode=disable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -27,8 +43,8 @@ jobs:
         run: go vet ./...
       - name: build
         run: go build ./...
-      - name: test
-        run: go test -race ./...
+      - name: test (including the Postgres store tests)
+        run: go test -race -count=1 ./...
       - name: demo runs end to end
         run: go run ./cmd/loupe demo --pace 0
 

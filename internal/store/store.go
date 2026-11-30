@@ -21,6 +21,14 @@ import (
 // ErrClosed is returned by operations on a closed store.
 var ErrClosed = errors.New("store is closed")
 
+// ErrNotFound is returned when a run id does not exist.
+var ErrNotFound = errors.New("run not found")
+
+// ErrLeaseLost is returned by AppendStep and Complete when the caller's fence
+// is no longer current: the run was reclaimed by another worker (or already
+// completed). The caller must stop working on the run.
+var ErrLeaseLost = errors.New("lease lost: run was reclaimed by another worker")
+
 // Store persists runs and hands them out to workers.
 type Store interface {
 	// Enqueue records a new run in the queued state and returns its id.
@@ -29,16 +37,20 @@ type Store interface {
 	// Claim leases the next runnable run to worker for the given duration and
 	// marks it running. A run is runnable if it is queued, or if it is running
 	// but its lease has expired (the previous worker died). It returns the run
-	// with its stored steps loaded, or (nil, nil) when nothing is runnable.
+	// with its stored steps loaded and a new Fence, or (nil, nil) when nothing
+	// is runnable.
 	Claim(ctx context.Context, worker string, lease time.Duration) (*run.Run, error)
 
-	// AppendStep commits one step to a run, in order.
-	AppendStep(ctx context.Context, runID string, s run.Step) error
+	// AppendStep commits one step to a run, in order, and renews the lease for
+	// another lease period. It fails with ErrLeaseLost unless fence is the
+	// run's current claim.
+	AppendStep(ctx context.Context, runID string, fence int64, s run.Step) error
 
-	// Complete sets a run's terminal status and clears its lease.
-	Complete(ctx context.Context, runID string, status run.Status, errMsg string) error
+	// Complete sets a run's terminal status and clears its lease. It fails with
+	// ErrLeaseLost unless fence is the run's current claim and it is running.
+	Complete(ctx context.Context, runID string, fence int64, status run.Status, errMsg string) error
 
-	// Get returns a run with its steps.
+	// Get returns a run with its steps, or ErrNotFound.
 	Get(ctx context.Context, runID string) (*run.Run, error)
 
 	// List returns recent runs (newest first) with their steps, up to limit.

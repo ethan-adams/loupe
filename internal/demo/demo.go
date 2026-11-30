@@ -73,7 +73,7 @@ func ResumeDemo(ctx context.Context, stream *trace.Stream, pace time.Duration) (
 	agA := agent.New(scriptedFix(), reg, stream)
 	agA.Pace = pace
 	agA.Persist = func(c context.Context, runID string, s run.Step) error {
-		if err := st.AppendStep(c, runID, s); err != nil {
+		if err := st.AppendStep(c, runID, rA.Fence, s); err != nil {
 			return err
 		}
 		if s.Kind == run.StepObserve && s.Tool == "write_file" {
@@ -96,11 +96,11 @@ func ResumeDemo(ctx context.Context, stream *trace.Stream, pace time.Duration) (
 	agB := agent.New(scriptedFix(), reg, stream)
 	agB.Pace = pace
 	agB.Persist = func(c context.Context, runID string, s run.Step) error {
-		return st.AppendStep(c, runID, s)
+		return st.AppendStep(c, runID, rB.Fence, s)
 	}
 	out, err := agB.Continue(ctx, rB)
 	if out != nil {
-		_ = st.Complete(ctx, rB.ID, out.Status, out.Error)
+		_ = st.Complete(ctx, rB.ID, rB.Fence, out.Status, out.Error)
 	}
 	return out, err
 }

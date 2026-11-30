@@ -5,6 +5,7 @@ package memory
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
@@ -16,6 +17,8 @@ type record struct {
 	run        run.Run
 	worker     string
 	leaseUntil time.Time
+	leaseLen   time.Duration // the lease each committed step renews for
+	fence      int64         // claim generation; bumped on every Claim
 }
 
 // Store is a concurrency-safe in-memory implementation of store.Store.
@@ -59,29 +62,45 @@ func (s *Store) Claim(_ context.Context, worker string, lease time.Duration) (*r
 		}
 		rec.run.Status = run.StatusRunning
 		rec.worker = worker
+		rec.leaseLen = lease
 		rec.leaseUntil = now.Add(lease)
-		return cloneRun(&rec.run), nil
+		rec.fence++
+		out := cloneRun(&rec.run)
+		out.Fence = rec.fence
+		return out, nil
 	}
 	return nil, nil
 }
 
-func (s *Store) AppendStep(_ context.Context, runID string, st run.Step) error {
+func (s *Store) AppendStep(_ context.Context, runID string, fence int64, st run.Step) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, ok := s.recs[runID]
 	if !ok {
 		return errNotFound(runID)
 	}
+	if rec.run.Status != run.StatusRunning || rec.fence != fence {
+		return store.ErrLeaseLost
+	}
+	for _, have := range rec.run.Steps {
+		if have.ID == st.ID {
+			return fmt.Errorf("step %d already committed for run %s", st.ID, runID)
+		}
+	}
 	rec.run.Steps = append(rec.run.Steps, st)
+	rec.leaseUntil = s.now().Add(rec.leaseLen)
 	return nil
 }
 
-func (s *Store) Complete(_ context.Context, runID string, status run.Status, errMsg string) error {
+func (s *Store) Complete(_ context.Context, runID string, fence int64, status run.Status, errMsg string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, ok := s.recs[runID]
 	if !ok {
 		return errNotFound(runID)
+	}
+	if rec.run.Status != run.StatusRunning || rec.fence != fence {
+		return store.ErrLeaseLost
 	}
 	rec.run.Status = status
 	rec.run.Error = errMsg
@@ -119,7 +138,4 @@ func cloneRun(r *run.Run) *run.Run {
 	return &c
 }
 
-type notFound string
-
-func (e notFound) Error() string  { return "run not found: " + string(e) }
-func errNotFound(id string) error { return notFound(id) }
+func errNotFound(id string) error { return fmt.Errorf("%w: %s", store.ErrNotFound, id) }

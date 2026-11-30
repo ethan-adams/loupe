@@ -4,6 +4,11 @@
 // committed step; if it dies, the lease stops advancing and another worker
 // reclaims the run once it expires. This is the piece that makes resume work
 // across processes and machines, not just within one.
+//
+// Every Claim bumps the run's fence (a claim generation). AppendStep and
+// Complete only write when the caller's fence is still current, so a worker
+// that stalled past its lease and lost the run to another worker is rejected
+// with store.ErrLeaseLost instead of overwriting the new owner's work.
 package postgres
 
 import (
@@ -21,10 +26,6 @@ import (
 
 //go:embed schema.sql
 var schema string
-
-// heartbeat is how far each committed step pushes a run's lease into the future.
-// A worker that stops committing steps loses its claim after this long.
-const heartbeat = 30 * time.Second
 
 // Store is a Postgres-backed store.Store.
 type Store struct {
@@ -61,10 +62,13 @@ func (s *Store) Enqueue(ctx context.Context, task string) (string, error) {
 
 func (s *Store) Claim(ctx context.Context, worker string, lease time.Duration) (*run.Run, error) {
 	var id, task string
+	var fence int64
 	err := s.pool.QueryRow(ctx, `
 		UPDATE runs SET
 			status = 'running',
 			worker = $1,
+			fence = fence + 1,
+			lease_secs = $2,
 			lease_until = now() + make_interval(secs => $2),
 			updated_at = now()
 		WHERE id = (
@@ -74,24 +78,44 @@ func (s *Store) Claim(ctx context.Context, worker string, lease time.Duration) (
 			FOR UPDATE SKIP LOCKED
 			LIMIT 1
 		)
-		RETURNING id, task`,
+		RETURNING id, task, fence`,
 		worker, lease.Seconds(),
-	).Scan(&id, &task)
+	).Scan(&id, &task, &fence)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil // nothing claimable
 		}
 		return nil, err
 	}
-	return s.load(ctx, id, task)
+	r, err := s.load(ctx, id, task)
+	if err != nil {
+		return nil, err
+	}
+	r.Fence = fence
+	return r, nil
 }
 
-func (s *Store) AppendStep(ctx context.Context, runID string, st run.Step) error {
+func (s *Store) AppendStep(ctx context.Context, runID string, fence int64, st run.Step) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
+
+	// Check the fence and renew the lease first. The UPDATE locks the run row
+	// until commit, so a concurrent Claim (which uses SKIP LOCKED) cannot take
+	// the run between this check and the step insert.
+	tag, err := tx.Exec(ctx, `
+		UPDATE runs SET lease_until = now() + make_interval(secs => lease_secs), updated_at = now()
+		WHERE id = $1 AND status = 'running' AND fence = $2`,
+		runID, fence,
+	)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return s.lostOrMissing(ctx, runID)
+	}
 
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO steps
@@ -102,30 +126,43 @@ func (s *Store) AppendStep(ctx context.Context, runID string, st run.Step) error
 	); err != nil {
 		return err
 	}
-
-	// Renew the lease: committing a step proves this worker is still alive.
-	if _, err := tx.Exec(ctx, `
-		UPDATE runs SET lease_until = now() + make_interval(secs => $2), updated_at = now()
-		WHERE id = $1 AND status = 'running'`,
-		runID, heartbeat.Seconds(),
-	); err != nil {
-		return err
-	}
 	return tx.Commit(ctx)
 }
 
-func (s *Store) Complete(ctx context.Context, runID string, status run.Status, errMsg string) error {
-	_, err := s.pool.Exec(ctx, `
-		UPDATE runs SET status = $2, error = $3, worker = '', lease_until = NULL, updated_at = now()
-		WHERE id = $1`,
-		runID, string(status), errMsg,
+func (s *Store) Complete(ctx context.Context, runID string, fence int64, status run.Status, errMsg string) error {
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE runs SET status = $3, error = $4, worker = '', lease_until = NULL, updated_at = now()
+		WHERE id = $1 AND fence = $2 AND status = 'running'`,
+		runID, fence, string(status), errMsg,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return s.lostOrMissing(ctx, runID)
+	}
+	return nil
+}
+
+// lostOrMissing explains why a fenced write matched no row.
+func (s *Store) lostOrMissing(ctx context.Context, runID string) error {
+	var one int
+	err := s.pool.QueryRow(ctx, `SELECT 1 FROM runs WHERE id = $1`, runID).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: %s", store.ErrNotFound, runID)
+	}
+	if err != nil {
+		return err
+	}
+	return store.ErrLeaseLost
 }
 
 func (s *Store) Get(ctx context.Context, runID string) (*run.Run, error) {
 	var task string
 	if err := s.pool.QueryRow(ctx, `SELECT task FROM runs WHERE id = $1`, runID).Scan(&task); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, fmt.Errorf("%w: %s", store.ErrNotFound, runID)
+		}
 		return nil, err
 	}
 	return s.load(ctx, runID, task)

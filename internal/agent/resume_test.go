@@ -2,11 +2,13 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/ethan-adams/loupe/internal/model"
 	"github.com/ethan-adams/loupe/internal/run"
+	"github.com/ethan-adams/loupe/internal/store"
 	"github.com/ethan-adams/loupe/internal/store/memory"
 	"github.com/ethan-adams/loupe/internal/tools"
 )
@@ -48,7 +50,7 @@ func TestRunResumesAfterCrash(t *testing.T) {
 	crashCtx, crash := context.WithCancel(ctx)
 	agA := New(model.NewMock("A", fixScript()), reg, nil)
 	agA.Persist = func(c context.Context, runID string, s run.Step) error {
-		if e := st.AppendStep(c, runID, s); e != nil {
+		if e := st.AppendStep(c, runID, rA.Fence, s); e != nil {
 			return e
 		}
 		if s.Kind == run.StepObserve && s.Tool == "write_file" {
@@ -84,13 +86,23 @@ func TestRunResumesAfterCrash(t *testing.T) {
 
 	agB := New(model.NewMock("B", fixScript()), reg, nil)
 	agB.Persist = func(c context.Context, runID string, s run.Step) error {
-		return st.AppendStep(c, runID, s)
+		return st.AppendStep(c, runID, rB.Fence, s)
 	}
 	out, err := agB.Continue(ctx, rB)
 	if err != nil {
 		t.Fatalf("resume failed: %v", err)
 	}
-	_ = st.Complete(ctx, id, out.Status, out.Error)
+	if err := st.Complete(ctx, id, rB.Fence, out.Status, out.Error); err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+
+	// Worker A's claim is stale now: it can neither add steps nor complete.
+	if err := st.AppendStep(ctx, id, rA.Fence, run.Step{ID: 999, Kind: run.StepThink}); !errors.Is(err, store.ErrLeaseLost) {
+		t.Errorf("stale worker append: got %v, want ErrLeaseLost", err)
+	}
+	if err := st.Complete(ctx, id, rA.Fence, run.StatusFailed, "zombie"); !errors.Is(err, store.ErrLeaseLost) {
+		t.Errorf("stale worker complete: got %v, want ErrLeaseLost", err)
+	}
 
 	final, _ := st.Get(ctx, id)
 	if final.Status != run.StatusSucceeded {

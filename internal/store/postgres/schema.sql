@@ -28,6 +28,14 @@ CREATE TABLE IF NOT EXISTS steps (
     PRIMARY KEY (run_id, id)
 );
 
+-- Fencing: fence is the claim generation, bumped by every Claim. Writes from a
+-- worker must carry the current fence, so a worker whose lease expired and whose
+-- run was reclaimed cannot append steps or complete the run. lease_secs is the
+-- lease length from the claim, which every committed step renews. ADD COLUMN IF
+-- NOT EXISTS upgrades a database created before these columns existed.
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS fence BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS lease_secs DOUBLE PRECISION NOT NULL DEFAULT 30;
+
 -- Narrow the claim scan to runs that are actually claimable.
 CREATE INDEX IF NOT EXISTS runs_claimable
     ON runs (created_at)

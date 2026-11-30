@@ -74,8 +74,11 @@ hpa: metrics-server ## Install metrics-server and apply the autoscaler
 loadtest: ## Fire the k6 load test at the cluster (VUS, DURATION, BASE_URL)
 	k6 run loadtest/load.js
 
-test: ## Run the tests
+test: ## Run the tests (the Postgres store tests skip without a database)
 	go test ./...
+
+test-db: ## Run every test with the race detector, including the Postgres store tests (needs db-up)
+	LOUPE_TEST_DATABASE_URL="postgres://loupe:loupe@localhost:5433/loupe?sslmode=disable" go test -race -count=1 ./...
 
 build: ## Compile the loupe binary to ./bin/loupe
 	go build -o bin/loupe ./cmd/loupe

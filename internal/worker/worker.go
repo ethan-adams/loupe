@@ -40,9 +40,12 @@ func (w *Worker) Once(ctx context.Context) (bool, error) {
 		return false, err
 	}
 
+	// Every write carries this claim's fence. If the lease expires and another
+	// worker reclaims the run, the store rejects these writes with
+	// store.ErrLeaseLost, the agent stops, and the new owner's work stands.
 	ag := w.Build(r.ID, r.Task)
 	ag.Persist = func(c context.Context, runID string, s run.Step) error {
-		return w.Store.AppendStep(c, runID, s)
+		return w.Store.AppendStep(c, runID, r.Fence, s)
 	}
 
 	var out *run.Run
@@ -55,9 +58,10 @@ func (w *Worker) Once(ctx context.Context) (bool, error) {
 	if out != nil {
 		// Record the terminal status. A context cancellation is a crash, not a
 		// clean finish: leave the run running so its lease can expire and let
-		// another worker resume it.
+		// another worker resume it. ErrLeaseLost here means another worker
+		// owns the run now, so there is nothing for this worker to record.
 		if ctx.Err() == nil {
-			_ = w.Store.Complete(ctx, r.ID, out.Status, out.Error)
+			_ = w.Store.Complete(ctx, r.ID, r.Fence, out.Status, out.Error)
 		}
 	}
 	return true, err

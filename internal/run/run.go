@@ -57,4 +57,9 @@ type Run struct {
 	Status Status `json:"status"`
 	Steps  []Step `json:"steps"`
 	Error  string `json:"error,omitempty"`
+
+	// Fence is the claim generation a store handed out with this run. Every
+	// Claim increments it, and AppendStep and Complete only succeed with the
+	// current value, so a worker whose claim was taken over cannot write.
+	Fence int64 `json:"-"`
 }
