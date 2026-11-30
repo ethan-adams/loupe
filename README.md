@@ -2,95 +2,108 @@
 
 [![ci](https://github.com/ethan-adams/loupe/actions/workflows/ci.yml/badge.svg)](https://github.com/ethan-adams/loupe/actions/workflows/ci.yml)
 
-Loupe runs an AI agent and records every step it takes (each thought, tool call,
-and result) as it happens, so you can watch a run live and replay it later. Runs
-are durable: steps are committed to Postgres one at a time, and if a worker dies
-mid-run, another worker picks the run up from its last committed step.
+Loupe runs an AI agent and saves every step it takes while it runs, so you can
+watch it live in the browser or replay it later. If the worker running an agent
+dies halfway through, another worker picks the run back up from the last step
+that got saved.
 
-Why: an agent normally works behind a curtain. It thinks, calls tools, makes
-mistakes, retries, and hands you a final answer, and you never see what happened
-in between. Loupe removes the curtain.
-
-**Live demo:** [ethan-adams.github.io/loupe](https://ethan-adams.github.io/loupe/)
-replays a recorded best-of-N run in the browser (a static page, no backend).
+Live demo (a recorded run, no backend needed):
+[ethan-adams.github.io/loupe](https://ethan-adams.github.io/loupe/)
 
 ![The Loupe control room: a run's steps streaming in as the agent works](docs/control-room.png)
 
+## Why I built this
+
+A lot of my work this year has been harness engineering, getting agents to write
+real production code safely. The thing that kept bugging me is that an agent
+basically works behind a curtain. You give it a task, it goes off and thinks,
+calls tools, gets things wrong, retries, and then you get a final answer. You
+don't really see what happened in between, and if the process dies, all of that
+is gone.
+
+So Loupe is me pulling the curtain back. Every thought, tool call and result gets
+written to Postgres as it happens. A run becomes something you can watch, replay
+and pick back up, instead of a black box.
+
+## What I was trying to learn
+
+The systems side, mostly. Durable queues, leases, resuming work after a crash. I
+wanted to build those pieces myself in Go, small enough that you can read the
+whole thing, and then load test it to see where it breaks. It turns out one
+Postgres instance is the ceiling: throughput went from 27 to 162 runs a second as
+I added workers, then flattened out at 8 workers.
+
+GraphQL federation. The read API is a federation subgraph, which is the same
+pattern we use at work, and I wanted to build one from scratch instead of only
+consuming one. The live step stream skips GraphQL and uses Server-Sent Events,
+because pushing a fast stream through GraphQL didn't buy anything.
+
+Evals. The best-of-N mode has a local model write N solutions to a coding problem
+and runs every one against hidden tests. On the recorded run, none of the 8
+solutions passed every test. If I'd just had them vote, it would have picked a
+wrong answer. Running the tests at least tells you which one is closest and
+exactly what it still gets wrong. That changed how I think about evals: run the
+thing, don't ask the model whether it's right.
+
+I also found a bug of my own while cleaning this up. A worker that stalled past
+its lease could wake up later and mark another worker's run as failed. Every
+claim now bumps a fence number, writes with an old fence get rejected, and
+there's a Postgres test that fails if that bug ever comes back.
+
 ## Run it locally
 
-Needs Go 1.25 or newer. The first two commands need nothing else: no model
-server, no API key, no database.
+You need Go 1.25 or newer. The first commands don't need a model, an API key, or
+a database.
 
 ```
 make demo          # an agent fixes a failing test, every step printed live
-make demo-resume   # a worker dies right after writing the fix; a second worker finishes the run
+make demo-resume   # a worker dies right after writing the fix, a second worker finishes the run
 make test          # go test ./...
 ```
 
-`make demo` uses a scripted model, so the run is the same every time: the agent
+`make demo` uses a scripted model so the run is the same every time. The agent
 runs the tests, opens the wrong file, recovers, finds the bug (`add()` subtracts),
-writes the fix, and confirms the tests pass.
+fixes it, and confirms the tests pass.
 
 ### The control room (needs Docker)
 
 ```
 make db-up         # Postgres on localhost:5433
-make serve         # control room, GraphQL, and live stream on 127.0.0.1:8080, with 2 embedded workers
+make serve         # control room, GraphQL, and live stream on 127.0.0.1:8080, with 2 workers
 ```
 
-Open `http://127.0.0.1:8080`, click **New run**, and watch the steps stream in.
-Each step is a card; errors are red; click a card for its full input and output.
-The server has no authentication, so it listens on localhost only unless you pass
-`--addr` (see [Security](#security)).
+Open `http://127.0.0.1:8080`, click **New run**, and watch the steps come in.
+Errors show up red, and you can click any step to see its full input and output.
 
-- **GraphQL** at `/graphql` (playground at `/graphql/playground`): typed reads
-  of runs and steps. It is an Apollo Federation subgraph, so `Run` can be
-  referenced by id from a supergraph.
-- **Live trace** at `GET /runs/<id>/stream`: Server-Sent Events, read in the
-  browser with one `EventSource`.
-
-You can also run the queue from the command line. Start more than one worker
-and they share the queue; kill one mid-run and another reclaims its run once the
-30 second lease expires. Each claim carries a fencing token, so a worker that
-stalls past its lease and wakes up later cannot write over the new owner's work.
+You can also run the queue from the command line. Start a few workers and they
+share the queue. Kill one mid run and another one reclaims it once the 30 second
+lease runs out.
 
 ```
 make submit        # enqueue a run, prints its id
-make worker        # claim and run work, streamed live (Ctrl-C to stop)
+make worker        # claim runs and stream them live (Ctrl-C to stop)
 make db-down       # stop Postgres and delete its data
 ```
 
 `make fix-demo` runs the same loop against real files on disk, with `run_tests`
-running `python3` for real (needs Python 3).
+actually running `python3`.
 
 ### With a local model (needs Ollama)
 
-These use [Ollama](https://ollama.com) with `qwen3:8b` (`ollama pull qwen3:8b`).
-Nothing is metered.
+These use [Ollama](https://ollama.com) with `qwen3:8b` (`ollama pull qwen3:8b`),
+so nothing costs money.
 
 ```
-make demo-ollama     # the fix-a-failing-test demo, driven by a real model
-make code-consensus  # best of N: generate N solutions (N=5 by default), run each against hidden tests
-make eval            # score the model across a suite of coding problems, flag regressions
+make demo-ollama     # the fix-a-failing-test demo, with a real model
+make code-consensus  # best of N: N solutions (5 by default), each run against hidden tests
+make eval            # score the model across a set of coding problems and flag regressions
 ```
 
-These commands run Python the model wrote. See [Security](#security) for what
-contains it and what does not.
+These run Python the model wrote, so read the security section below first.
 
-**Best of N.** The model writes N solutions to a small coding problem, and every
-one is executed against a hidden test suite in a separate `python3` process. On
-the recorded run (`N=8`, shown in the live demo above, data in
-[`docs/recordings/consensus-code-query.json`](docs/recordings/consensus-code-query.json)),
-none of the eight passed every test (the best passed 7 of 10). A vote among
-them could only have picked a wrong answer; running the tests shows which
-candidate is best and exactly what it still misses.
-
-![Best of N: eight code solutions stream in and are graded against a hidden test suite](docs/bestofn.gif)
-
-**Evals.** `make eval` runs that test gate across a suite of problems and prints
-a scorecard. It keeps the last 50 scorecards in `.loupe-evals.json` and flags any
-task whose best pass rate dropped since the previous run. A run on `qwen3:8b`
-(5 solutions per problem, fixed seeds):
+`make eval` prints a scorecard like this one (qwen3:8b, 5 solutions per problem,
+fixed seeds), keeps the last 50 scorecards, and flags any task that got worse
+since the last run:
 
 ```
   TASK                       BEST     PASS-RATE PASSED-ALL
@@ -101,98 +114,90 @@ task whose best pass rate dropped since the previous run. A run on `qwen3:8b`
   overall pass-rate: 80%   model: qwen3:8b
 ```
 
-## Architecture
+![Best of N: eight code solutions stream in and get graded against a hidden test suite](docs/bestofn.gif)
 
-- **Run engine** (`internal/agent`): a plan, act, observe loop. A tool error is
-  fed back to the model as an observation, not treated as a failed run.
-- **Store** (`internal/store`): Postgres is both the queue and the step log.
-  Workers claim runs with `SELECT ... FOR UPDATE SKIP LOCKED` and hold a lease
-  that every committed step renews. Every claim bumps a fence, and writes with
-  an old fence are rejected.
-- **Resume**: a reclaimed run rebuilds the model's history from its stored steps
-  and continues after the last one, so tools that already ran are not re-run.
-- **Transport**: GraphQL for typed, low-rate reads; SSE for the high-rate step
-  stream.
-- **Model boundary** (`internal/model`): a small interface with a scripted model
-  (tests and offline demos) and an Ollama model (plain HTTP, no SDK).
+## How it works
 
-[`ARCHITECTURE.md`](ARCHITECTURE.md) has diagrams of the pieces and the run
-lifecycle. [`DECISIONS.md`](DECISIONS.md) records the trade-offs behind each
-choice.
+The run engine (`internal/agent`) is a plan, act, observe loop. If a tool errors,
+the error goes back to the model as something it observed, and the run keeps
+going.
 
-## Scaling
+Postgres is both the queue and the step log (`internal/store`). Workers claim
+runs with `SELECT ... FOR UPDATE SKIP LOCKED` and hold a lease. Every saved step
+renews the lease, so there's no separate heartbeat. If a worker stops making
+progress, its lease expires and someone else takes over.
 
-`make up` starts a 3-node `kind` cluster with Postgres and Loupe on
-`localhost:8899`, and `make loadtest` drives it with k6. On a laptop, going from
-1 to 4 worker replicas raised throughput from 27 to 162 completed runs per second
-and cut p95 run latency from 7.8s to 1.2s. At 8 replicas throughput did not rise
-further: the single Postgres instance is the next limit. Setup, full numbers,
-and that bottleneck are in [`loadtest/RESULTS.md`](loadtest/RESULTS.md).
+When a run gets reclaimed, the new worker rebuilds the model's history from the
+saved steps and keeps going after the last one. Tools that already ran don't run
+again. One catch: a tool that ran right before a crash, but whose result never
+got saved, can run twice. So tools need to be safe to repeat.
+
+The model sits behind a small interface (`internal/model`) with two versions, a
+scripted one for tests and demos, and an Ollama one that's plain HTTP.
+
+[ARCHITECTURE.md](ARCHITECTURE.md) has diagrams of the pieces and how a run moves
+through them. [DECISIONS.md](DECISIONS.md) has the tradeoffs behind each choice.
+Load test setup and numbers are in [loadtest/RESULTS.md](loadtest/RESULTS.md)
+(`make up` starts a 3 node kind cluster, `make loadtest` drives it with k6).
 
 ## Security
 
-Loupe is a local development tool, built for one developer on their own machine.
+This is a local dev tool for one person on their own machine.
 
-- **No authentication.** Anyone who can reach `loupe serve` can read every run
-  and start new ones, so it binds to `127.0.0.1` by default. Do not expose it
-  beyond localhost without authentication in front of it (a reverse proxy with
-  auth, or a private network). It does cap request and task size, GraphQL query
-  complexity, open streams, and connection time, and it sends no CORS headers.
-  Those limits keep one client from exhausting the process; they are not access
-  control.
-- **Model-written code runs on your machine.** `code-consensus`, `eval`, and
-  `fix-demo --model ollama` execute Python the model wrote. Each run goes
-  through `internal/pyexec`: its own directory, no inherited environment
-  variables, hard limits on CPU time, file size, open files, and new processes
-  (and memory on Linux), a timeout, and capped output. Network access and writes
-  outside the run's directory are blocked with `sandbox-exec` on macOS, and the
-  network with an unprivileged namespace on Linux where the kernel allows it.
-  The commands print which of these applied. **This is not a sandbox:** the code
-  runs as your user and can read your files. The server's own runs use an
-  in-memory toy repo and do not execute model-written code.
+There's no login. Anyone who can reach `loupe serve` can read every run and start
+new ones, so it only listens on `127.0.0.1` by default. Don't expose it without
+putting auth in front of it. It does cap request sizes, GraphQL query complexity,
+open streams and connection time, but those keep one client from hogging the
+process. They're not access control.
 
-To report a vulnerability, see [`SECURITY.md`](SECURITY.md).
+Some commands run Python the model wrote. That code runs in its own directory with
+no inherited environment variables, hard limits on CPU time, file size, open files
+and processes, a timeout, and capped output. On macOS it also can't use the
+network or write outside its directory, and on Linux the network is cut off where
+the kernel allows it. That's still not a real sandbox. The code runs as you and
+can read your files. The server's own runs use a fake in-memory repo and never
+execute model code.
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Tests
 
 ```
 make test      # go test ./...  (the Postgres store tests skip without a database)
 make db-up
-make test-db   # every test with the race detector, including the Postgres store tests
+make test-db   # everything with the race detector, including the Postgres store tests
 ```
 
-The tests cover the agent loop (including recovery from a bad tool call and the
-step budget), resume after a simulated worker crash, a store conformance suite
-run against both the in-memory store and real Postgres (exclusive claims, lease
-renewal, reclaim after expiry, stale workers fenced off, concurrent claimers),
-each containment limit in `pyexec`, the HTTP limits, the trace hub's eviction,
-the on-disk tools, answer normalization and voting, and eval scoring.
+The same store tests run against the in-memory store and real Postgres. They
+cover claiming, lease renewal, reclaiming after a lease expires, fencing off
+stale workers, and lots of workers claiming at once. Other tests cover the agent
+loop, resuming after a crash, the limits on model-written code, the HTTP limits,
+and eval scoring.
 
-CI runs gofmt, vet, build, the tests with the race detector against a Postgres
-service, the offline demo, `govulncheck`, and a gitleaks scan of the full
-history. CodeQL scans the Go code and the workflows, and Dependabot proposes
-updates to Go modules, Actions, and the Docker base images weekly.
+CI runs gofmt, vet, the build, the tests with the race detector against a real
+Postgres, the offline demo, govulncheck, and a gitleaks scan of the whole git
+history. CodeQL and Dependabot run too.
 
 ## Layout
 
 ```
-cmd/loupe         the command line entry point (demo, serve, worker, submit, eval, ...)
-internal/agent    the plan, act, observe loop (the run engine), resumable
-internal/model    the model boundary: a scripted model and an Ollama model
-internal/tools    the agent's tools: an in-memory repo and a real one on disk
-internal/trace    the per-run event stream every step is published to
-internal/render   turns the event stream into a live terminal view
-internal/store    the run store: an interface, an in-memory and a Postgres impl
-internal/worker   claims runs from the store, resumes crashed ones
-internal/gql      the GraphQL federation subgraph (gqlgen) over runs and steps
-internal/server   HTTP: the control room UI, GraphQL, playground, SSE stream
+cmd/loupe           the CLI (demo, serve, worker, submit, eval, ...)
+internal/agent      the plan, act, observe loop
+internal/model      a scripted model and an Ollama model
+internal/tools      the agent's tools: a fake in-memory repo and a real one on disk
+internal/trace      the per-run event stream every step gets published to
+internal/render     the live terminal view
+internal/store      the run store: an interface, plus in-memory and Postgres versions
+internal/worker     claims runs and resumes crashed ones
+internal/gql        the GraphQL federation subgraph
+internal/server     HTTP: the control room, GraphQL, and the live stream
 internal/consensus  best of N: sampling, voting, and running code against tests
-internal/pyexec   runs model-written Python with limits and isolation
-internal/evals    the eval suite, scorecards, and regression check
-internal/demo     wires the pieces into the runnable scenarios
-deploy/           kind cluster config and Kubernetes manifests
-loadtest/         the k6 script and results
-docs/             the GitHub Pages demo and README images
+internal/pyexec     runs model-written Python with limits
+internal/evals      the eval suite, scorecards, and regression check
+internal/demo       wires everything into the runnable demos
+deploy/             kind cluster config and Kubernetes manifests
+loadtest/           the k6 script and results
+docs/               the GitHub Pages demo and README images
 ```
 
 ## License
