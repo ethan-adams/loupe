@@ -72,6 +72,11 @@ and continues after the last committed step, so **committed side effects are nev
 redone**. This is why the resume test can assert the fix is written exactly once
 across a crash.
 
+The guarantee covers committed steps only. If a worker dies after a tool runs
+but before its result is committed, the resumed run asks the model again and the
+tool can run a second time. Tool effects are at least once, so tools should be
+idempotent (writing a whole file is; appending to one is not).
+
 ## Why the transport is split
 
 Typed, low-rate reads (look a run up, list runs) go through **GraphQL**, which also
