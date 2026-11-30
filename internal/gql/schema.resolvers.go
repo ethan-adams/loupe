@@ -7,13 +7,19 @@ package gql
 
 import (
 	"context"
+	"errors"
+
+	"github.com/ethan-adams/loupe/internal/store"
 )
 
 // Run is the resolver for the run field.
 func (r *queryResolver) Run(ctx context.Context, id string) (*Run, error) {
 	got, err := r.Store.Get(ctx, id)
-	if err != nil {
+	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil // an unknown id is null, not an error
+	}
+	if err != nil {
+		return nil, err
 	}
 	return toRun(got), nil
 }
@@ -24,6 +30,7 @@ func (r *queryResolver) Runs(ctx context.Context, limit *int) ([]*Run, error) {
 	if limit != nil {
 		n = *limit
 	}
+	n = max(1, min(n, maxRunsLimit))
 	runs, err := r.Store.List(ctx, n)
 	if err != nil {
 		return nil, err

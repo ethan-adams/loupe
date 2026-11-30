@@ -17,6 +17,11 @@ type Resolver struct {
 	Store store.Store
 }
 
+const (
+	maxComplexity = 200 // per query, as scored by gqlgen
+	maxRunsLimit  = 100 // most runs one runs(limit:) query returns
+)
+
 // NewServer builds the GraphQL HTTP handler for the runs subgraph.
 func NewServer(st store.Store) http.Handler {
 	es := NewExecutableSchema(Config{Resolvers: &Resolver{Store: st}})
@@ -25,6 +30,9 @@ func NewServer(st store.Store) http.Handler {
 	srv.AddTransport(transport.GET{})
 	srv.AddTransport(transport.POST{})
 	srv.Use(extension.Introspection{}) // lets tools + the router discover the schema
+	// Cap how much work one query can ask for. The control room's queries
+	// score well under this.
+	srv.Use(extension.FixedComplexityLimit(maxComplexity))
 	return srv
 }
 

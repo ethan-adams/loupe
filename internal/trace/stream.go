@@ -38,6 +38,8 @@ type Stream struct {
 	mu   sync.Mutex
 	subs []chan Event
 	hist []Event
+
+	onEnd func() // set by a Hub; called once when a RunEnded event is published
 }
 
 // New returns an empty stream.
@@ -77,12 +79,17 @@ func (s *Stream) Subscribe() (<-chan Event, func()) {
 // stall the agent.
 func (s *Stream) Publish(e Event) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.hist = append(s.hist, e)
 	for _, ch := range s.subs {
 		select {
 		case ch <- e:
 		default:
 		}
+	}
+	onEnd := s.onEnd
+	s.mu.Unlock()
+
+	if e.Type == RunEnded && onEnd != nil {
+		onEnd()
 	}
 }

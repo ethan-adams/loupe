@@ -167,7 +167,7 @@ func runWorker(args []string) int {
 
 func runServe(args []string) int {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
-	addr := fs.String("addr", ":8080", "listen address")
+	addr := fs.String("addr", "127.0.0.1:8080", "listen address. There is no auth, so the default is localhost only; use \":8080\" to listen on every interface")
 	workers := fs.Int("workers", 2, "how many embedded workers drain the queue")
 	modelName := fs.String("model", "scripted", `which model drives runs: "scripted" or "ollama"`)
 	pace := fs.Duration("pace", 200*time.Millisecond, "delay between steps for a live feel; 0 for full speed")
@@ -196,13 +196,20 @@ func runServe(args []string) int {
 		go w.Run(ctx, time.Second)
 	}
 
-	srv := &http.Server{Addr: *addr, Handler: server.New(st, hub)}
+	srv := server.NewHTTPServer(*addr, server.New(st, hub))
 	go func() {
 		<-ctx.Done()
 		_ = srv.Shutdown(context.Background())
 	}()
 
-	fmt.Fprintf(os.Stderr, "loupe serving on %s  (playground: http://localhost%s/graphql/playground)\n", *addr, *addr)
+	base := "http://" + *addr
+	if strings.HasPrefix(*addr, ":") {
+		base = "http://localhost" + *addr
+	}
+	fmt.Fprintf(os.Stderr, "loupe serving on %s  (playground: %s/graphql/playground)\n", base, base)
+	if !strings.HasPrefix(*addr, "127.0.0.1:") && !strings.HasPrefix(*addr, "localhost:") {
+		fmt.Fprintln(os.Stderr, "warning: listening beyond localhost, and the server has no authentication")
+	}
 	fmt.Fprintf(os.Stderr, "%d workers draining the queue. Submit runs with `loupe submit`.\n", *workers)
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		fmt.Fprintf(os.Stderr, "serve: %v\n", err)
