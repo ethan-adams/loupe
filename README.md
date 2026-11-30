@@ -7,6 +7,10 @@ and result) as it happens, so you can watch a run live and replay it later. Runs
 are durable: steps are committed to Postgres one at a time, and if a worker dies
 mid-run, another worker picks the run up from its last committed step.
 
+Why: an agent normally works behind a curtain. It thinks, calls tools, makes
+mistakes, retries, and hands you a final answer, and you never see what happened
+in between. Loupe removes the curtain.
+
 **Live demo:** [ethan-adams.github.io/loupe](https://ethan-adams.github.io/loupe/)
 replays a recorded best-of-N run in the browser (a static page, no backend).
 
