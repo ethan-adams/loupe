@@ -16,7 +16,7 @@ type testClock struct{ t time.Time }
 
 func (c *testClock) now() time.Time { return c.t }
 
-// TestRunResumesAfterCrash is the core M2 guarantee: a worker dies the instant
+// TestRunResumesAfterCrash is the core resume guarantee: a worker dies the instant
 // it commits the fix, its lease expires, another worker reclaims the run and
 // finishes it from the stored steps, and the side effect (the file write) is
 // applied exactly once.

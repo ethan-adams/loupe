@@ -1,8 +1,8 @@
 // Package trace is the visibility layer: every meaningful thing that happens in
 // a run is published here as an Event, and any number of subscribers can watch
-// it live. In M1 this is an in-process broker; the same interface is what a
-// later milestone backs with Postgres plus a streaming endpoint so a browser
-// (and, eventually, Draw) can watch a run the same way the terminal does.
+// it live. It is an in-process broker: the terminal renderer and the SSE
+// endpoint both subscribe to it, so a browser watches a run the same way the
+// terminal does. Durable history lives in the store, not here.
 package trace
 
 import (
@@ -72,9 +72,9 @@ func (s *Stream) Subscribe() (<-chan Event, func()) {
 }
 
 // Publish records an event and delivers it to every current subscriber. A
-// subscriber whose buffer is full is skipped rather than blocking the run;
-// back-pressure done properly is a later milestone, and this keeps M1 honest
-// about that being a stub.
+// subscriber whose buffer is full is skipped rather than blocking the run.
+// Real back-pressure is not built yet; skipping means a slow viewer can never
+// stall the agent.
 func (s *Stream) Publish(e Event) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

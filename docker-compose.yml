@@ -1,6 +1,6 @@
 # Postgres for the durable run store. `make db-up` starts it, `make db-down`
-# stops and removes it. The worker and submit commands read LOUPE_DATABASE_URL
-# (defaulted in the Makefile to this instance).
+# stops and removes it. The submit, worker, and serve commands read
+# LOUPE_DATABASE_URL, which defaults (in cmd/loupe) to this instance.
 services:
   db:
     image: postgres:16-alpine

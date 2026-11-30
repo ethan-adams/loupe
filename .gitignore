@@ -5,3 +5,9 @@
 
 # local eval scorecards
 .loupe-evals.json
+
+# local env and editor files
+.env
+.env.*
+.idea/
+.vscode/

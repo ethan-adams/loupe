@@ -1,6 +1,6 @@
 // Package render turns a stream of trace events into something a human watches.
-// The terminal renderer here is the M1 stand-in for the live web control room:
-// same events, plainer surface.
+// The terminal renderer shows the same events as the web control room, on a
+// plainer surface.
 package render
 
 import (

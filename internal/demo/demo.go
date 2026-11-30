@@ -108,8 +108,8 @@ func ResumeDemo(ctx context.Context, stream *trace.Stream, pace time.Duration) (
 // NewFixAgent builds a fresh agent for the fix-a-failing-test scenario, with a
 // new repo each call. The worker command uses it to turn each claimed run into
 // an agent. Note the toy repo lives in memory, so the tool's world state is not
-// yet durable across processes; the run, its steps, and resume are. Durable
-// tools (a real repo on disk) are a later milestone.
+// durable across processes; the run, its steps, and resume are. The disk-backed
+// tools (tools.DiskRepo, used by fix-demo) are not wired into workers yet.
 func NewFixAgent(stream *trace.Stream, useOllama bool) *agent.Agent {
 	repo := tools.NewBuggyRepo()
 	var m model.Model

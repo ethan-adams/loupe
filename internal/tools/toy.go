@@ -10,8 +10,7 @@ import (
 
 // Repo is a tiny in-memory code repository the demo tools operate on. It ships
 // with a deliberate bug (a subtraction where the test expects addition) so an
-// agent has something real to find and fix. It is safe for concurrent use so a
-// later milestone can run many agents against copies of it.
+// agent has something real to find and fix. It is safe for concurrent use.
 type Repo struct {
 	mu    sync.Mutex
 	files map[string]string

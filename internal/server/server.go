@@ -1,8 +1,8 @@
 // Package server mounts Loupe's HTTP surface: the GraphQL subgraph and its
 // playground for typed reads, and a Server-Sent Events endpoint for the live
-// trace. The split is deliberate and mirrors Draw: typed, low-rate reads go
-// through GraphQL (and federate); the high-rate step stream does not, it goes
-// over SSE, which a browser reads with a one-line EventSource.
+// trace. The split is deliberate: typed, low-rate reads go through GraphQL (and
+// federate); the high-rate step stream does not, it goes over SSE, which a
+// browser reads with a one-line EventSource.
 package server
 
 import (

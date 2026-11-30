@@ -4,8 +4,9 @@
 //	loupe resume-demo  the same run survives a worker crash and is resumed
 //	loupe submit       enqueue a run in the Postgres store
 //	loupe worker       drain runs from the Postgres store, streamed live
+//	loupe serve        the web control room, GraphQL, and the live SSE stream
 //
-// A later milestone adds a web control room over the same stream.
+// Run `loupe help` for the full list (fix-demo, consensus, code-consensus, eval).
 package main
 
 import (
@@ -421,7 +422,7 @@ func stream(fn func(context.Context, *trace.Stream) (*run.Run, error)) int {
 		fmt.Fprintf(os.Stderr, "\nrun did not finish cleanly: %v\n", err)
 		return 1
 	}
-	fmt.Printf("\n%d steps traced. This is the trace a browser (and, later, Draw) will render live.\n", len(r.Steps))
+	fmt.Printf("\n%d steps traced. The control room (loupe serve) shows the same trace live in a browser.\n", len(r.Steps))
 	return 0
 }
 
@@ -433,7 +434,7 @@ func dsn() string {
 }
 
 func usage() {
-	fmt.Fprint(os.Stderr, `loupe - run agents and watch every step they take
+	fmt.Fprint(os.Stderr, `loupe: run agents and watch every step they take
 
 usage:
   loupe demo [--model scripted|ollama] [--pace 300ms]
