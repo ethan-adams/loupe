@@ -45,6 +45,9 @@ generate: ## Regenerate the GraphQL code from internal/gql/schema.graphqls
 # --- Kubernetes on kind: the full thing on a local cluster ---
 IMAGE ?= loupe:dev
 CLUSTER ?= loupe
+# A fixed metrics-server release, so `make hpa` does not apply whatever the
+# newest upstream manifest happens to be.
+METRICS_SERVER_VERSION ?= v0.8.0
 
 image: ## Build the container image and load it into the kind cluster
 	docker build -t $(IMAGE) .
@@ -63,7 +66,7 @@ down: ## Delete the kind cluster
 	kind delete cluster --name $(CLUSTER)
 
 metrics-server: ## Install a kind-friendly metrics-server (needed for the HPA)
-	kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+	kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/download/$(METRICS_SERVER_VERSION)/components.yaml
 	kubectl patch deploy metrics-server -n kube-system --type=json \
 		-p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
 	kubectl rollout status deploy/metrics-server -n kube-system --timeout=180s
