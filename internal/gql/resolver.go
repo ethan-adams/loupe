@@ -24,7 +24,14 @@ const (
 
 // NewServer builds the GraphQL HTTP handler for the runs subgraph.
 func NewServer(st store.Store) http.Handler {
-	es := NewExecutableSchema(Config{Resolvers: &Resolver{Store: st}})
+	cfg := Config{Resolvers: &Resolver{Store: st}}
+	// One _entities field loads one run per representation, so it costs that
+	// many times its selection. Without this it scores the same for one run
+	// or thousands, and a single request could ask for thousands of reads.
+	cfg.Complexity.Query.__resolve_entities = func(childComplexity int, representations []map[string]any) int {
+		return len(representations) * (childComplexity + 1)
+	}
+	es := NewExecutableSchema(cfg)
 	srv := handler.New(es)
 	srv.AddTransport(transport.Options{})
 	srv.AddTransport(transport.GET{})

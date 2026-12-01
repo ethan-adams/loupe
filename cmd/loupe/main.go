@@ -171,6 +171,7 @@ func runServe(args []string) int {
 	workers := fs.Int("workers", 2, "how many embedded workers drain the queue")
 	modelName := fs.String("model", "scripted", `which model drives runs: "scripted" or "ollama"`)
 	pace := fs.Duration("pace", 200*time.Millisecond, "delay between steps for a live feel; 0 for full speed")
+	allowHost := fs.String("allow-host", "", "extra host names (comma separated, no port) the server answers to. localhost and IP addresses always work; any other name is refused, which stops a web page from reaching the server through a domain it points at this machine")
 	_ = fs.Parse(args)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -196,7 +197,7 @@ func runServe(args []string) int {
 		go w.Run(ctx, time.Second)
 	}
 
-	srv := server.NewHTTPServer(*addr, server.New(st, hub))
+	srv := server.NewHTTPServer(*addr, server.New(st, hub, strings.Split(*allowHost, ",")...))
 	go func() {
 		<-ctx.Done()
 		_ = srv.Shutdown(context.Background())
@@ -400,6 +401,7 @@ func runFixDemo(args []string) int {
 		workdir = d
 	}
 	fmt.Printf("A real agent, real files on disk. Working dir: %s\n", workdir)
+	fmt.Printf("Isolation for the Python it runs: %s\n", pyexec.Isolation())
 
 	code := stream(func(ctx context.Context, s *trace.Stream) (*run.Run, error) {
 		return demo.FixOnDisk(ctx, s, workdir, *modelName == "ollama", *pace)
@@ -463,7 +465,7 @@ usage:
        Claim and run work from the Postgres store, streamed live. Run more
        than one to share the queue; a crashed worker's run is resumed.
 
-  loupe serve [--addr :8080] [--workers 2] [--model scripted|ollama]
+  loupe serve [--addr 127.0.0.1:8080] [--workers 2] [--model scripted|ollama] [--allow-host name]
        Serve the GraphQL subgraph + playground and a live SSE trace stream,
        with embedded workers draining the queue. Needs `+"`make db-up`"+`.
 

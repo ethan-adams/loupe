@@ -11,6 +11,13 @@
 // control. No CORS headers are sent, so browsers keep other sites from reading
 // responses, and POST /runs requires a JSON content type so a plain cross-site
 // form cannot submit one.
+//
+// Those browser rules only hold while the browser thinks it is talking to a
+// different site. A page can point its own domain name at 127.0.0.1 (DNS
+// rebinding) and then it is the same site as far as the browser can tell. So
+// every request must name a host this server answers to: localhost, an IP
+// address, or a name passed to New. A rebound request still carries the
+// attacker's domain in its Host header and is refused.
 package server
 
 import (
@@ -20,6 +27,7 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -42,15 +50,41 @@ const (
 	keepAlive      = 15 * time.Second
 )
 
-// New returns the HTTP handler for the whole surface.
-func New(st store.Store, hub *trace.Hub) http.Handler {
+// New returns the HTTP handler for the whole surface. Requests must be
+// addressed to localhost or an IP address; allowHosts adds other host names
+// (without a port) the server may be reached by.
+func New(st store.Store, hub *trace.Hub, allowHosts ...string) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/graphql", http.MaxBytesHandler(gql.NewServer(st), maxGraphQLBody))
 	mux.Handle("/graphql/playground", gql.PlaygroundHandler())
 	mux.HandleFunc("GET /runs/{id}/stream", streamRun(st, hub, make(chan struct{}, maxStreams)))
 	mux.HandleFunc("POST /runs", enqueue(st))
 	mux.HandleFunc("GET /{$}", ui)
-	return securityHeaders(mux)
+	return securityHeaders(hostGuard(mux, allowHosts))
+}
+
+// hostGuard refuses requests whose Host header is a name this server was not
+// told about. IP addresses and localhost are always fine: a web page cannot
+// make a browser send those for a domain it controls.
+func hostGuard(next http.Handler, allowHosts []string) http.Handler {
+	allowed := map[string]bool{"localhost": true}
+	for _, h := range allowHosts {
+		if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
+			allowed[h] = true
+		}
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		host = strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(host, "["), "]"))
+		if !allowed[host] && net.ParseIP(host) == nil {
+			http.Error(w, "host not allowed. Start loupe serve with --allow-host to add it", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // NewHTTPServer wraps a handler in an http.Server with timeouts, so slow or
