@@ -8,8 +8,10 @@ services:
       POSTGRES_USER: loupe
       POSTGRES_PASSWORD: loupe
       POSTGRES_DB: loupe
+    # Published on localhost only. The password is a well known default, so
+    # this must not be reachable from the network.
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U loupe"]
       interval: 2s
