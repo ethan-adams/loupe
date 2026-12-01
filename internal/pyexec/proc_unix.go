@@ -7,10 +7,13 @@ import (
 	"syscall"
 )
 
-// killGroupOnCancel starts the child in its own process group and kills the
-// whole group on timeout, so nothing it started outlives it.
+// killGroupOnCancel starts the child in its own session and kills its whole
+// process group on timeout, so nothing it started outlives it. A new session
+// (not just a new group) also leaves the child without a controlling
+// terminal. With one, it could open /dev/tty and push keystrokes into the
+// terminal Loupe was started from (TIOCSTI), which the shell would then run.
 func killGroupOnCancel(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil

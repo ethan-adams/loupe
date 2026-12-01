@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -41,9 +42,17 @@ func (r *DiskRepo) SeedBuggyPython() error {
 	return nil
 }
 
-func (r *DiskRepo) path(name string) string {
-	// Keep tools inside the repo dir: strip any leading path and refuse escapes.
-	return filepath.Join(r.dir, filepath.Base(filepath.Clean(name)))
+// open returns the repo dir as an os.Root and the file name inside it. Any
+// leading path is stripped, and the root refuses to follow a symlink out of
+// the directory. That matters because run_tests runs code the model wrote in
+// this directory: it can leave a symlink behind, and a later read_file or
+// write_file through it would otherwise touch any file the user can.
+func (r *DiskRepo) open(name string) (*os.Root, string, error) {
+	root, err := os.OpenRoot(r.dir)
+	if err != nil {
+		return nil, "", err
+	}
+	return root, filepath.Base(filepath.Clean(name)), nil
 }
 
 // --- disk-backed tools; same names as the in-memory ones so prompts match ---
@@ -74,7 +83,16 @@ func NewDiskReadFile(r *DiskRepo) Tool  { return &diskRead{r} }
 func (t *diskRead) Name() string        { return "read_file" }
 func (t *diskRead) Description() string { return "Read a file. Input is the file path." }
 func (t *diskRead) Run(_ context.Context, input string) (string, error) {
-	b, err := os.ReadFile(t.repo.path(strings.TrimSpace(input)))
+	root, name, err := t.repo.open(strings.TrimSpace(input))
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	// Only regular files: opening a named pipe would block the agent forever.
+	if fi, err := root.Stat(name); err == nil && !fi.Mode().IsRegular() {
+		return "", errNotRegular
+	}
+	b, err := root.ReadFile(name)
 	if err != nil {
 		return "", err
 	}
@@ -97,7 +115,15 @@ func (t *diskWrite) Run(_ context.Context, input string) (string, error) {
 	if !found {
 		content = ""
 	}
-	if err := os.WriteFile(t.repo.path(path), []byte(content), 0o644); err != nil {
+	root, name, err := t.repo.open(path)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	if fi, err := root.Stat(name); err == nil && !fi.Mode().IsRegular() {
+		return "", errNotRegular
+	}
+	if err := root.WriteFile(name, []byte(content), 0o644); err != nil {
 		return "", err
 	}
 	return "wrote " + path, nil
@@ -141,6 +167,8 @@ func lastLine(s string) string {
 	}
 	return ""
 }
+
+var errNotRegular = errors.New("not a regular file")
 
 type badWrite struct{}
 
