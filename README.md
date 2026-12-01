@@ -148,15 +148,20 @@ There's no login. Anyone who can reach `loupe serve` can read every run and star
 new ones, so it only listens on `127.0.0.1` by default. Don't expose it without
 putting auth in front of it. It does cap request sizes, GraphQL query complexity,
 open streams and connection time, but those keep one client from hogging the
-process. They're not access control.
+process. They're not access control. It only answers requests addressed to
+`localhost` or an IP address, so a web page can't reach it by pointing its own
+domain at your machine. Use `--allow-host` if you serve it under another name.
+`make db-up` and `make up` publish their ports on `127.0.0.1` only.
 
 Some commands run Python the model wrote. That code runs in its own directory with
 no inherited environment variables, hard limits on CPU time, file size, open files
-and processes, a timeout, and capped output. On macOS it also can't use the
-network or write outside its directory, and on Linux the network is cut off where
-the kernel allows it. That's still not a real sandbox. The code runs as you and
-can read your files. The server's own runs use a fake in-memory repo and never
-execute model code.
+and processes, a timeout, capped output, and no terminal. On macOS, and on Linux
+with bubblewrap installed, it also can't use the network, write outside its
+directory, read your home directory, or signal other processes. Linux without
+bubblewrap only cuts off the network and hides other processes, where the kernel
+allows it. That's still not a real sandbox. The code runs as you and can read
+files outside your home directory. The commands print which isolation applied.
+The server's own runs use a fake in-memory repo and never execute model code.
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
