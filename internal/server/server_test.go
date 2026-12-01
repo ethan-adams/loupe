@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,6 +56,60 @@ func TestEnqueueValidatesRequests(t *testing.T) {
 				t.Fatalf("status %d (%s), want %d", res.StatusCode, strings.TrimSpace(string(b)), c.want)
 			}
 		})
+	}
+}
+
+// A page that rebinds its own domain to 127.0.0.1 is same-origin with the
+// server as far as the browser can tell, so it could read every run and start
+// new ones. Its requests still carry its own domain in the Host header.
+func TestRequestsForOtherHostNamesAreRefused(t *testing.T) {
+	st := memory.New()
+	h := New(st, trace.NewHub(), "loupe.internal")
+	cases := []struct {
+		host string
+		want int
+	}{
+		{"localhost:8080", http.StatusOK},
+		{"LOCALHOST", http.StatusOK},
+		{"127.0.0.1:8080", http.StatusOK},
+		{"[::1]:8080", http.StatusOK},
+		{"10.1.2.3", http.StatusOK},
+		{"loupe.internal:8080", http.StatusOK},
+		{"rebind.attacker.example:8080", http.StatusForbidden},
+		{"localhost.attacker.example", http.StatusForbidden},
+		{"127.0.0.1.attacker.example:8080", http.StatusForbidden},
+		{"", http.StatusForbidden},
+	}
+	for _, c := range cases {
+		for _, req := range []*http.Request{
+			httptest.NewRequest("POST", "/graphql", strings.NewReader(`{"query":"{ runs { id task } }"}`)),
+			httptest.NewRequest("POST", "/runs", strings.NewReader(`{}`)),
+			httptest.NewRequest("GET", "/", nil),
+		} {
+			req.Host = c.host
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != c.want {
+				t.Errorf("%s %s with Host %q: status %d, want %d", req.Method, req.URL.Path, c.host, rec.Code, c.want)
+			}
+		}
+	}
+	if runs, _ := st.List(context.Background(), 100); len(runs) != 6 {
+		t.Errorf("%d runs enqueued, want 6 (one per allowed host)", len(runs))
+	}
+}
+
+// A cross-site page can only send a GraphQL POST as a form or plain text
+// without a preflight. Those must not execute.
+func TestGraphQLRefusesNonJSONPosts(t *testing.T) {
+	srv, _, _ := newTestServer(t)
+	for _, ct := range []string{"text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x"} {
+		res := post(t, srv.URL+"/graphql", ct, `{"query":"{ runs { id } }"}`)
+		b, _ := io.ReadAll(res.Body)
+		if !strings.Contains(string(b), "transport not supported") {
+			t.Errorf("a %s POST executed a query: %s", ct, b)
+		}
 	}
 }
 
@@ -144,6 +199,41 @@ func TestGraphQLBodyIsCapped(t *testing.T) {
 		if !strings.Contains(string(b), "error") {
 			t.Fatal("an oversized GraphQL body was accepted")
 		}
+	}
+}
+
+type countingStore struct {
+	*memory.Store
+	gets atomic.Int64
+}
+
+func (c *countingStore) Get(ctx context.Context, id string) (*run.Run, error) {
+	c.gets.Add(1)
+	return c.Store.Get(ctx, id)
+}
+
+// The federation _entities field loads one run per representation. The
+// complexity limit has to count them, or one small request buys thousands of
+// store reads.
+func TestGraphQLEntitiesCountTowardTheComplexityLimit(t *testing.T) {
+	st := &countingStore{Store: memory.New()}
+	id, _ := st.Enqueue(context.Background(), "task")
+	srv := httptest.NewServer(New(st, trace.NewHub()))
+	t.Cleanup(srv.Close)
+	query := func(n int) string {
+		reps := strings.TrimSuffix(strings.Repeat(`{"__typename":"Run","id":"`+id+`"},`, n), ",")
+		res := post(t, srv.URL+"/graphql", "application/json",
+			`{"query":"query($r:[_Any!]!){_entities(representations:$r){... on Run{id}}}","variables":{"r":[`+reps+`]}}`)
+		b, _ := io.ReadAll(res.Body)
+		return string(b)
+	}
+
+	if out := query(3); !strings.Contains(out, `"id":"`+id+`"`) || st.gets.Load() != 3 {
+		t.Fatalf("a small entity lookup should work: %d reads, %s", st.gets.Load(), out)
+	}
+	st.gets.Store(0)
+	if out := query(800); st.gets.Load() != 0 || !strings.Contains(out, "complexity") {
+		t.Fatalf("800 entity lookups in one request did %d store reads", st.gets.Load())
 	}
 }
 
