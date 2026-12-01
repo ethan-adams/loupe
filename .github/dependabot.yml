@@ -15,6 +15,10 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
+      # gqlgen changes its generated code between releases, so it gets bumped
+      # by hand together with `make generate`.
+      - dependency-name: "github.com/99designs/gqlgen"
+      - dependency-name: "github.com/vektah/gqlparser/v2"
 
   - package-ecosystem: github-actions
     directory: /
